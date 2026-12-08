@@ -6,7 +6,6 @@ export default {
       return new Response('Method not allowed', { status: 405 });
     }
 
-    // 1. Xác thực chữ ký bảo mật từ Discord
     const signature = request.headers.get('x-signature-ed25519');
     const timestamp = request.headers.get('x-signature-timestamp');
     const body = await request.text();
@@ -22,12 +21,10 @@ export default {
 
     const interaction = JSON.parse(body);
 
-    // 2. Phản hồi PING khi Discord kiểm tra Endpoint
     if (interaction.type === InteractionType.PING) {
       return Response.json({ type: InteractionResponseType.PONG });
     }
 
-    // 3. Xử lý lệnh /chat
     if (interaction.type === InteractionType.APPLICATION_COMMAND) {
       if (interaction.data.name === 'chat') {
         const prompt = interaction.data.options?.[0]?.value || '';
@@ -45,7 +42,7 @@ export default {
 };
 
 async function handleGeminiResponse(interaction, prompt, apiKey) {
-  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
   let replyText = '';
 
   try {
@@ -60,26 +57,37 @@ async function handleGeminiResponse(interaction, prompt, apiKey) {
     const data = await res.json();
 
     if (!res.ok) {
+      console.error('Gemini API error:', res.status, JSON.stringify(data));
       replyText = `Lỗi từ Gemini API (${res.status}): ${data.error?.message || 'Không rõ nguyên nhân'}`;
     } else {
       replyText = data.candidates?.[0]?.content?.parts?.[0]?.text || 'Gemini không trả về nội dung.';
     }
   } catch (err) {
-    replyText = `Lỗi kết nối: ${err.message}`;
+    console.error('Fetch Gemini failed:', err);
+    replyText = `Lỗi kết nối Gemini: ${err.message}`;
   }
 
-  // Cắt bớt nếu vượt quá giới hạn 2000 ký tự của Discord
-  if (replyText.length > 1950) {
-    replyText = replyText.slice(0, 1950) + '\n...(đã cắt bớt do quá 2000 ký tự)';
+  // Giới hạn tổng toàn bộ tin nhắn dưới 2000 ký tự (tính cả phần tiêu đề câu hỏi)
+  const header = `**Câu hỏi:** ${prompt.slice(0, 200)}\n\n`;
+  const maxReplyLen = 1950 - header.length;
+  if (replyText.length > maxReplyLen) {
+    replyText = replyText.slice(0, maxReplyLen) + '\n...(đã cắt bớt do quá 2000 ký tự)';
   }
 
   const webhookUrl = `https://discord.com/api/v10/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`;
 
-  await fetch(webhookUrl, {
+  const discordRes = await fetch(webhookUrl, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'DiscordBot (https://github.com/hung23012006-png/discord-gemini-bot, 1.0)',
+    },
     body: JSON.stringify({
-      content: `**Câu hỏi:** ${prompt}\n\n${replyText}`,
+      content: header + replyText,
     }),
   });
+
+  if (!discordRes.ok) {
+    console.error('Discord Webhook PATCH error:', discordRes.status, await discordRes.text());
+  }
 }
